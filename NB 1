@@ -1,0 +1,185 @@
+
+
+import pandas as pd
+import numpy as np
+from sklearn.model_selection import train_test_split
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression, Ridge
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.pipeline import Pipeline
+from sklearn.metrics import (
+    accuracy_score, f1_score, classification_report,
+    mean_absolute_error, mean_squared_error, r2_score
+)
+
+DATA_PATH = "/---/input/datasets/chaitanyajamble/healthcare-rag-dataset/healthcare_rag_dataset.csv"
+RANDOM_STATE = 42
+
+
+def load_data(path=DATA_PATH):
+    df = pd.read_csv(path)
+    df["last_updated"] = pd.to_datetime(df["last_updated"])
+    # Derive a "days since update" feature relative to dataset reference date
+    reference_date = pd.Timestamp("2026-06-15")
+    df["days_since_update"] = (reference_date - df["last_updated"]).dt.days
+    return df
+
+
+# -------------------------------------------------------------------------
+# TASK 1: Classify severity_level from content_text (TF-IDF + LogisticRegression)
+# -------------------------------------------------------------------------
+def task1_severity_classification(df):
+    print("\n" + "=" * 70)
+    print("TASK 1: Predict severity_level from content_text (Classification)")
+    print("=" * 70)
+
+    data = df.dropna(subset=["severity_level", "content_text"]).copy()
+
+    X = data["content_text"]
+    y = data["severity_level"]
+
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=RANDOM_STATE, stratify=y
+    )
+
+    pipeline = Pipeline([
+        ("tfidf", TfidfVectorizer(max_features=2000, ngram_range=(1, 2), stop_words="english")),
+        ("clf", LogisticRegression(max_iter=1000, random_state=RANDOM_STATE)),
+    ])
+
+    pipeline.fit(X_train, y_train)
+    preds = pipeline.predict(X_test)
+
+    acc = accuracy_score(y_test, preds)
+    f1 = f1_score(y_test, preds, average="weighted")
+
+    print(f"Accuracy: {acc:.3f}")
+    print(f"Weighted F1: {f1:.3f}")
+    print("\nClassification Report:")
+    print(classification_report(y_test, preds, zero_division=0))
+
+    return pipeline
+
+
+# -------------------------------------------------------------------------
+# TASK 2: Classify category (medical specialty) from content_text
+# -------------------------------------------------------------------------
+def task2_category_classification(df):
+    print("\n" + "=" * 70)
+    print("TASK 2: Predict category (medical specialty) from content_text")
+    print("=" * 70)
+
+    data = df.dropna(subset=["category", "content_text"]).copy()
+
+    X = data["content_text"]
+    y = data["category"]
+
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=RANDOM_STATE, stratify=y
+    )
+
+    pipeline = Pipeline([
+        ("tfidf", TfidfVectorizer(max_features=3000, ngram_range=(1, 2), stop_words="english")),
+        ("clf", RandomForestClassifier(n_estimators=200, random_state=RANDOM_STATE, n_jobs=-1)),
+    ])
+
+    pipeline.fit(X_train, y_train)
+    preds = pipeline.predict(X_test)
+
+    acc = accuracy_score(y_test, preds)
+    f1 = f1_score(y_test, preds, average="weighted")
+
+    print(f"Accuracy: {acc:.3f}")
+    print(f"Weighted F1: {f1:.3f}")
+    print("\nClassification Report:")
+    print(classification_report(y_test, preds, zero_division=0))
+
+    return pipeline
+
+
+# -------------------------------------------------------------------------
+# TASK 3: Regression - predict reading_level_score from text/structural features
+# -------------------------------------------------------------------------
+def task3_reading_level_regression(df):
+    print("\n" + "=" * 70)
+    print("TASK 3: Predict reading_level_score (Regression)")
+    print("=" * 70)
+
+    data = df.dropna(subset=["reading_level_score"]).copy()
+
+    # Engineer simple structural features
+    data["char_count"] = data["content_text"].str.len()
+    data["avg_word_len"] = data["char_count"] / data["word_count"].replace(0, 1)
+
+    feature_cols_numeric = ["word_count", "char_count", "avg_word_len", "days_since_update"]
+    feature_cols_categorical = ["category", "document_type", "evidence_level"]
+
+    X = data[feature_cols_numeric + feature_cols_categorical]
+    y = data["reading_level_score"]
+
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=RANDOM_STATE
+    )
+
+    # One-hot encode categoricals, aligning train/test columns
+    X_train_enc = encode_categoricals(X_train, feature_cols_categorical, feature_cols_numeric)
+    X_test_enc = encode_categoricals(X_test, feature_cols_categorical, feature_cols_numeric, fit_on=X_train)
+
+    model = Ridge(alpha=1.0, random_state=RANDOM_STATE)
+    model.fit(X_train_enc, y_train)
+    preds = model.predict(X_test_enc)
+
+    mae = mean_absolute_error(y_test, preds)
+    rmse = np.sqrt(mean_squared_error(y_test, preds))
+    r2 = r2_score(y_test, preds)
+
+    print(f"MAE:  {mae:.3f}")
+    print(f"RMSE: {rmse:.3f}")
+    print(f"R^2:  {r2:.3f}")
+
+    return model
+
+
+def encode_categoricals(X, cat_cols, num_cols, fit_on=None):
+    """Simple one-hot encoding aligned between train/test sets."""
+    reference = fit_on if fit_on is not None else X
+    X_cat = pd.get_dummies(X[cat_cols], columns=cat_cols)
+    ref_cat = pd.get_dummies(reference[cat_cols], columns=cat_cols)
+    X_cat = X_cat.reindex(columns=ref_cat.columns, fill_value=0)
+    X_num = X[num_cols].reset_index(drop=True)
+    X_cat = X_cat.reset_index(drop=True)
+    return pd.concat([X_num, X_cat], axis=1)
+
+
+# -------------------------------------------------------------------------
+# BONUS: Near-duplicate detection (anomaly task)
+# -------------------------------------------------------------------------
+def bonus_duplicate_detection(df):
+    print("\n" + "=" * 70)
+    print("BONUS: Near-duplicate / stale content detection")
+    print("=" * 70)
+
+    dup_rows = df[df["doc_id"].str.endswith("-DUP")]
+    stale_rows = df[df["review_status"] == "Needs Review"]
+
+    print(f"Detected {len(dup_rows)} explicit duplicate ('-DUP') records.")
+    print(f"Detected {len(stale_rows)} 'Needs Review' (stale) records.")
+    print("\nSample duplicate doc_ids:")
+    print(dup_rows["doc_id"].head().tolist())
+
+
+# -------------------------------------------------------------------------
+# MAIN
+# -------------------------------------------------------------------------
+def main():
+    df = load_data()
+    print(f"Loaded dataset: {df.shape[0]} rows, {df.shape[1]} columns")
+
+    task1_severity_classification(df)
+    task2_category_classification(df)
+    task3_reading_level_regression(df)
+    bonus_duplicate_detection(df)
+
+
+if __name__ == "__main__":
+    main()
